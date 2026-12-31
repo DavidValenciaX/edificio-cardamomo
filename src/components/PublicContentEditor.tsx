@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { doc, runTransaction } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../lib/firebase";
+import { db, logFirestoreError, OperationType } from "../lib/firebase";
 import { buildDefaultPublicContent, normalizePublicContent } from "../data";
 import { FaqItem, NearbyPlace, PublicContent, PublicPolicies } from "../types";
 import { CircleHelp, Info, MapPinned, Plus, Save, Trash2, type LucideIcon } from "lucide-react";
@@ -138,7 +138,7 @@ export default function PublicContentEditor({ content, onSaved }: PublicContentE
       setSaveFeedback(successMessage);
     } catch (error) {
       console.error("Public content save failed:", error);
-      handleFirestoreError(error, OperationType.UPDATE, "publicContent/global");
+      logFirestoreError(error, OperationType.UPDATE, "publicContent/global");
       setSaveError("No se pudo guardar esta sección. Verifica los permisos de Firestore e inténtalo de nuevo.");
     } finally {
       setSavingSection(null);

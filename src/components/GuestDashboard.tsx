@@ -12,11 +12,11 @@ import {
   Timestamp,
   runTransaction,
 } from "firebase/firestore";
-import { auth, db, handleFirestoreError, OperationType } from "../lib/firebase";
+import { auth, db, logFirestoreError, OperationType } from "../lib/firebase";
 import { alerts } from "../lib/alerts";
 import { getApiUrl } from "../lib/api";
 import { datesForRange } from "../lib/ical";
-import { prepareBookingDateReservation } from "../lib/availability";
+import { isCheckoutDateAvailable, prepareBookingDateReservation } from "../lib/availability";
 import { getNightlyPriceForGuests, getOccupancyPriceOptions, getRoomStartingPrice } from "../lib/pricing";
 import { Room, Booking, UserProfile, GuestContact } from "../types";
 import RoomImageGallery from "./RoomImageGallery";
@@ -36,9 +36,17 @@ function formatDateOnly(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-class BookingConflictError extends Error {
+/** Booking rejection whose message is safe to show to the guest. */
+class BookingRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BookingRejectedError";
+  }
+}
+
+class BookingConflictError extends BookingRejectedError {
   constructor() {
-    super("Las fechas seleccionadas ya no están disponibles. Actualiza el calendario e inténtalo de nuevo.");
+    super("Las fechas seleccionadas ya no están disponibles. Elige otras fechas en el calendario.");
     this.name = "BookingConflictError";
   }
 }
@@ -181,6 +189,12 @@ export default function GuestDashboard({
     "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
   ];
 
+  // A blocked day can still be the checkout day: that night is not occupied.
+  const isSelectingCheckOut = Boolean(checkIn && !checkOut);
+  const canCheckOutOn = (dateStr: string) => (
+    isSelectingCheckOut && isCheckoutDateAvailable(activeRoom.blockedDates, checkIn, dateStr)
+  );
+
   // Calendar Day Clicks
   const handleDayClick = (dateStr: string) => {
     setBookingError("");
@@ -190,31 +204,24 @@ export default function GuestDashboard({
       return;
     }
 
+    if (canCheckOutOn(dateStr)) {
+      setCheckOut(dateStr);
+      return;
+    }
+
     if (activeRoom.blockedDates.includes(dateStr)) {
       setBookingError("Esta fecha ya se encuentra reservada o está bloqueada.");
       return;
     }
 
-    if (!checkIn || (checkIn && checkOut)) {
-      setCheckIn(dateStr);
-      setCheckOut(null);
-    } else {
-      // CheckIn exists, set CheckOut
-      if (dateStr <= checkIn) {
-        // Recurrent click: update checkIn
-        setCheckIn(dateStr);
-      } else {
-        // Enforce that NO blocked dates exist in between
-        const hasBlocked = datesForRange(checkIn, dateStr)
-          .some(date => activeRoom.blockedDates.includes(date));
-
-        if (hasBlocked) {
-          setBookingError("La selección contiene fechas bloqueadas en medio de la reserva.");
-        } else {
-          setCheckOut(dateStr);
-        }
-      }
+    if (isSelectingCheckOut && dateStr > checkIn) {
+      setBookingError("La selección contiene fechas bloqueadas en medio de la reserva.");
+      return;
     }
+
+    // New selection, or a click on/before the current check-in
+    setCheckIn(dateStr);
+    setCheckOut(null);
   };
 
   // Check if dates are selected and calculate pricing
@@ -334,7 +341,7 @@ export default function GuestDashboard({
       await runTransaction(db, async (transaction) => {
         const roomSnapshot = await transaction.get(roomDocRef);
         if (!roomSnapshot.exists()) {
-          throw new Error("El apartamento seleccionado ya no está disponible.");
+          throw new BookingRejectedError("El apartamento seleccionado ya no está disponible.");
         }
 
         const roomData = roomSnapshot.data();
@@ -342,7 +349,7 @@ export default function GuestDashboard({
           ? roomData.capacity
           : activeRoom.capacity;
         if (guestCount > currentCapacity) {
-          throw new Error(`Este apartamento admite máximo ${currentCapacity} huéspedes.`);
+          throw new BookingRejectedError(`Este apartamento admite máximo ${currentCapacity} huéspedes.`);
         }
 
         const currentBlockedDates = Array.isArray(roomData.blockedDates)
@@ -400,12 +407,17 @@ export default function GuestDashboard({
       setCheckOut(null);
     } catch (error: any) {
       console.error("Booking write failed:", error);
-      if (error instanceof BookingConflictError) {
+      if (error instanceof BookingRejectedError) {
         setBookingError(error.message);
+        if (error instanceof BookingConflictError) {
+          setCheckIn(null);
+          setCheckOut(null);
+        }
         onRefreshRooms();
         return;
       }
-      handleFirestoreError(error, OperationType.CREATE, `bookings/${bookingId}`);
+      logFirestoreError(error, OperationType.CREATE, `bookings/${bookingId}`);
+      setBookingError("No pudimos completar la reserva. Revisa tu conexión e inténtalo de nuevo.");
     } finally {
       setBookingLoading(false);
     }
@@ -668,8 +680,10 @@ export default function GuestDashboard({
         {/* Days grid */}
         <div className="grid grid-cols-7 gap-1">
           {calendarDays.map((day, idx) => {
-            const isBlocked = day.dateStr && activeRoom.blockedDates.includes(day.dateStr);
             const isSelected = day.dateStr && isSelectedDate(day.dateStr);
+            const isOccupied = day.dateStr && activeRoom.blockedDates.includes(day.dateStr);
+            const isCheckoutOnly = isOccupied && canCheckOutOn(day.dateStr);
+            const isBlocked = isOccupied && !isCheckoutOnly && !isSelected;
             const isBetween = day.dateStr && isBetweenDate(day.dateStr);
             const isPast = day.dateStr && day.dateStr < todayDateString;
 
@@ -679,6 +693,7 @@ export default function GuestDashboard({
                 type="button"
                 disabled={!day.isCurrentMonth || isBlocked || isPast}
                 onClick={() => day.dateStr && handleDayClick(day.dateStr)}
+                title={isCheckoutOnly ? "Disponible solo como día de salida" : undefined}
                 className={`h-9 w-full text-xs font-semibold rounded-lg flex flex-col items-center justify-center relative transition-all active:scale-90 ${
                   !day.isCurrentMonth
                     ? "text-transparent bg-transparent cursor-default pointer-events-none"
@@ -868,7 +883,7 @@ export default function GuestDashboard({
             Pendiente de Fechas
           </span>
           <p className="text-[10px] text-dark-muted/70 font-medium mt-1">
-            Toque en el calendario el día de ingreso, y luego el día de salida. Debe ser un rango continuo sin bloqueos intermediarios.
+            Toque en el calendario el día de ingreso, y luego el día de salida. Debe ser un rango continuo sin bloqueos intermediarios; puedes salir el mismo día en que inicia otra reserva.
           </p>
         </div>
       )}

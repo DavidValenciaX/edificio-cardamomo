@@ -149,7 +149,7 @@ Las variables de despliegue se inyectan como secretos de GitHub. Los nombres y s
 - Mantén TypeScript estricto en la práctica: actualiza las interfaces de `src/types.ts` cuando cambie el esquema y evita propagar `any` sin necesidad.
 - Mantén los componentes como funciones con export default y conserva la separación de responsabilidades existente.
 - Usa las clases utilitarias Tailwind y los tokens de color/fuentes definidos en `src/index.css`; evita introducir CSS global o colores arbitrarios si el token existente cubre el caso.
-- Reutiliza `getApiUrl` para las llamadas al backend y `handleFirestoreError` cuando agregues operaciones Firestore que requieran diagnóstico estructurado.
+- Reutiliza `getApiUrl` para las llamadas al backend y, cuando agregues operaciones Firestore que requieran diagnóstico estructurado, `logFirestoreError` si el manejador muestra su propio mensaje o `handleFirestoreError` si debe relanzar el error (corta la ejecución).
 - Reutiliza `src/lib/pricing.ts` para cualquier cálculo o visualización de tarifas por ocupación. No repliques la fórmula en componentes, reglas de presentación ni helpers ad hoc.
 - Si cambias una colección, un campo o una operación de escritura, revisa conjuntamente `src/types.ts`, el consumidor frontend, `firebase-blueprint.json`, `firestore.rules` y `storage.rules` cuando corresponda.
 - Conserva la compatibilidad con datos legacy `airbnb_ical_url` y `booking_ical_url` si modificas la migración de integraciones iCal.

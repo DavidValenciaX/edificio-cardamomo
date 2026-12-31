@@ -158,7 +158,10 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
-      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      // El rol 'admin' solo lo puede asignar quien ya es administrador.
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && (
+        request.resource.data.role == 'guest' || isAdmin()
+      );
       allow update: if isOwner(userId) && isValidUser(request.resource.data) && (
         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']) || isAdmin()
       );
