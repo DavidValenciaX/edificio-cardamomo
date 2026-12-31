@@ -16,7 +16,7 @@ Edificio Cardamomo es una aplicación web de reservas para apartamentos en Neiva
 - Integraciones: Google Auth Library para validar OIDC de Cloud Scheduler; `fetch` y un parser iCal propio para calendarios externos.
 - Datos compartidos del frontend: defaults y normalización defensiva de habitaciones y contenido público en `src/data.ts`.
 - Despliegue: Firebase Hosting para el frontend, Cloud Run para el backend y GitHub Actions para despliegues y reglas.
-- Tests: Node `node:test` ejecutado con `tsx`; las suites actuales están en `tests/ical.test.ts` y `tests/availability.test.ts`.
+- Tests: Node `node:test` ejecutado con `tsx`; las suites actuales están en `tests/ical.test.ts`, `tests/availability.test.ts` y `tests/bookings.test.ts`.
 
 ## Identidad visual y paleta de marca
 
@@ -55,6 +55,7 @@ Tipografía: `Playfair Display` para titulares con carácter, `DM Sans` para lec
 | `src/lib/api.ts` | Construcción de URLs del backend usando `VITE_API_BASE_URL`. |
 | `src/lib/firestoreData.ts` | Utilidades para preparar objetos antes de escribirlos en Firestore, incluyendo la eliminación de valores `undefined`. |
 | `src/lib/availability.ts` | Calendario, selección de rangos y cálculo de estados de disponibilidad de los apartamentos. |
+| `src/lib/bookings.ts` | Validación de solicitudes de reserva, cálculo del total y errores con código compartidos por backend y frontend. |
 | `src/lib/ical.ts` | Rangos de fechas, generación/parsing de iCal y combinación de reservas locales con feeds externos. |
 | `src/lib/pricing.ts` | Cálculo centralizado de tarifas por ocupación, precio inicial visible y opciones de precio por cantidad de huéspedes. |
 | `src/types.ts` | Modelos `UserProfile`, `Room`, `RoomFeatures`, `RoomIntegration`, `Booking`, `Settings` y `PublicContent`, además de sus subtipos. |
@@ -84,7 +85,7 @@ Consideraciones que deben conservarse:
 3. Las reservas requieren nombre completo, celular e identificación. Las reglas de Firestore validan longitud, tipos, fechas como strings de 10 caracteres y `createdAt == request.time`.
 4. La tarifa visible al huésped depende de la cantidad de personas seleccionada. El cálculo actual usa `basePricePerNight` para `baseOccupancy` y suma `extraGuestPricePerNight` por cada huésped adicional hasta `capacity`. Evita duplicar esta lógica fuera de `src/lib/pricing.ts`.
 5. Al reservar, se debe persistir tanto `guestCount` como `nightlyPriceApplied` junto con `totalPrice`, para conservar la tarifa pactada aunque luego cambie la configuración del apartamento.
-6. Al reservar, el frontend escribe la reserva y luego actualiza `rooms.blockedDates` en operaciones separadas. Este flujo no es una transacción; cualquier cambio relacionado con concurrencia o doble reserva debe evaluar primero migrarlo a una transacción o a una operación backend atómica.
+6. Al reservar, el frontend llama a `POST /api/bookings`. El backend valida la solicitud, calcula la tarifa y guarda la reserva junto con `rooms.blockedDates` en una sola transacción. No vuelvas a escribir reservas nuevas directamente desde el cliente. El `bookingId` lo genera el cliente y se reutiliza al reintentar, para que una respuesta perdida no duplique la reserva. `firestore.rules` todavía permite la escritura directa hasta que se despliegue su cierre.
 7. Al cancelar, el huésped solo puede cambiar `status` de su propia reserva a `cancelled`. Luego el frontend llama a `POST /api/rooms/:roomId/rebuild-availability`; el backend verifica la pertenencia y reconstruye `blockedDates` con bloqueos manuales, fechas externas y reservas confirmadas.
 8. El checkout iCal es exclusivo: el rango bloqueado incluye check-in y excluye check-out. Mantén el formato `YYYY-MM-DD` al tocar cálculos de disponibilidad.
 9. `POST /api/notify-booking` actualmente simula email, WhatsApp y SMS escribiendo logs; no debe describirse ni tratarse como integración real con proveedores externos.
@@ -107,7 +108,7 @@ Requisitos prácticos: Node.js 22 (coincide con GitHub Actions), npm y un proyec
 
 - `npm run dev`: ejecuta `server.ts` con `tsx` y Vite en middleware.
 - `npm run lint`: ejecuta `tsc --noEmit`; es la comprobación estática principal.
-- `npm run test`: ejecuta las pruebas de iCal y disponibilidad con Node `node:test` y `tsx`.
+- `npm run test`: ejecuta las pruebas de iCal, disponibilidad y reservas con Node `node:test` y `tsx`.
 - `npm run build:hosting`: compila solo el frontend Vite en `dist`.
 - `npm run build:backend`: empaqueta `server.ts` en `dist/server.cjs` con esbuild.
 - `npm run build`: ejecuta ambos builds.
@@ -127,6 +128,7 @@ El build requiere las variables de Firebase del cliente; no reemplaces valores r
 ## API del backend
 
 - `POST /api/consolidate-temporary-user`: valida tokens Firebase temporal y final, consolida el perfil y migra reservas anónimas.
+- `POST /api/bookings`: crea una reserva para el usuario del token Firebase (anónimo o registrado). Rechaza fechas ocupadas, exceso de huéspedes y totales que no coincidan con la tarifa vigente; responde `code` y `error` en cada rechazo.
 - `GET /api/rooms/:roomId/ical.ics`: publica como calendario iCal la proyección completa de `rooms.blockedDates`, que puede incluir reservas directas y fechas importadas desde Airbnb/Booking. `/api/rooms/:roomId/ical` se conserva como alias legacy.
 - `POST /api/rooms/:roomId/rebuild-availability`: reconstruye la proyección después de una cancelación autenticada de un huésped sin exponer las reservas de otros usuarios.
 - `POST /api/sync-ical`: combina reservas locales y calendarios externos, deduplica `blockedDates` y actualiza Firestore. Acepta token Firebase de admin, token OIDC autorizado de Cloud Scheduler o llamada loopback local. La respuesta incluye `syncRunId`, resumen por ejecución, resultados por apartamento, advertencias y `sourceDiagnostics`; si falla un feed configurado, conserva la última proyección válida y devuelve estado parcial.
