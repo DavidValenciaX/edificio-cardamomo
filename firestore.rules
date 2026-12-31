@@ -47,13 +47,6 @@ service cloud.firestore {
       return !data.keys().hasAny([key]) || data[key] is timestamp || data[key] == request.time;
     }
 
-    function isValidGuestContact(contact) {
-      return contact is map
-        && contact.fullName is string && contact.fullName.size() >= 3 && contact.fullName.size() <= 150
-        && contact.phone is string && contact.phone.size() >= 7 && contact.phone.size() <= 50
-        && contact.identification is string && contact.identification.size() >= 3 && contact.identification.size() <= 80;
-    }
-
     // Entity validation blueprints
     function isValidUser(data) {
       return data.uid == request.auth.uid
@@ -105,22 +98,6 @@ service cloud.firestore {
       return data.roomId == roomId
         && data.airbnbIcalUrl is string && data.airbnbIcalUrl.size() <= 1000
         && data.bookingIcalUrl is string && data.bookingIcalUrl.size() <= 1000;
-    }
-
-    function isValidBooking(data) {
-      return data.roomId is string && data.roomId.size() <= 128
-        && data.userId == request.auth.uid
-        && isValidGuestContact(data.guestContact)
-        && hasOptionalString(data, 'userEmail', 200)
-        && hasOptionalString(data, 'userDisplayName', 150)
-        && (!data.keys().hasAny(['userStatus']) || data.userStatus == 'temporary' || data.userStatus == 'registered')
-        && data.guestCount is int && data.guestCount >= 1
-        && data.nightlyPriceApplied is number && data.nightlyPriceApplied > 0
-        && data.checkIn is string && data.checkIn.size() == 10
-        && data.checkOut is string && data.checkOut.size() == 10
-        && (data.status == 'confirmed' || data.status == 'cancelled')
-        && data.totalPrice is number && data.totalPrice > 0
-        && data.createdAt == request.time;
     }
 
     function isValidSettings(data) {
@@ -179,11 +156,8 @@ service cloud.firestore {
       allow get: if true; 
       allow list: if true; 
       allow create: if isAdmin() && isValidRoom(request.resource.data) && isValidId(roomId);
-      allow update: if (isAdmin() && isValidRoom(request.resource.data)) || (
-        // Guests/Systems can only update blockedDates when reserving
-        isSignedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blockedDates'])
-        && request.resource.data.blockedDates is list
-      );
+      // Reservas y sincronización iCal actualizan blockedDates desde el backend.
+      allow update: if isAdmin() && isValidRoom(request.resource.data);
       allow delete: if isAdmin();
     }
 
@@ -201,11 +175,8 @@ service cloud.firestore {
     match /bookings/{bookingId} {
       allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() 
-        && isValidBooking(request.resource.data) 
-        && isValidId(bookingId)
-        && exists(/databases/$(database)/documents/rooms/$(request.resource.data.roomId))
-        && request.resource.data.guestCount <= get(/databases/$(database)/documents/rooms/$(request.resource.data.roomId)).data.capacity;
+      // Solo el backend crea reservas (POST /api/bookings): valida precio y disponibilidad.
+      allow create: if false;
       allow update: if isSignedIn() && (
         // Guests can cancel their own bookings
         (resource.data.userId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status == 'cancelled')

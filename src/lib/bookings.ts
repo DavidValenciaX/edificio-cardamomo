@@ -65,7 +65,7 @@ function readText(value: unknown, min: number, max: number, message: string): st
   return text;
 }
 
-/** Validates an untrusted request body. Contact limits match `firestore.rules`. */
+/** Validates an untrusted request body. */
 export function parseBookingRequest(body: unknown, today = getTodayDateString()): BookingRequest {
   const input = asRecord(body);
   const contact = asRecord(input.guestContact);
