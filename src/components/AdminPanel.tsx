@@ -9,7 +9,7 @@ import {
   deleteDoc,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { auth, db, handleFirestoreError, OperationType, storage } from "../lib/firebase";
+import { auth, db, logFirestoreError, OperationType, storage } from "../lib/firebase";
 import { alerts } from "../lib/alerts";
 import { getApiUrl, getPublicApiOrigin } from "../lib/api";
 import { buildDefaultRoomFeatures, DEFAULT_HERO_PLACEHOLDER, DEFAULT_LOGO_PLACEHOLDER, DEFAULT_ROOM_IMAGE_PLACEHOLDER } from "../data";
@@ -407,7 +407,7 @@ export default function AdminPanel({ rooms, onRefreshRooms, publicContent, onPub
     if (activeSection === "availability") {
       void fetchBookings();
     }
-  }, [activeSection]);
+  }, [activeSection, rooms]);
 
   useEffect(() => {
     const scroller = roomImagesScrollerRef.current;
@@ -478,7 +478,8 @@ export default function AdminPanel({ rooms, onRefreshRooms, publicContent, onPub
       });
     } catch (err: any) {
       console.error("Save config error:", err);
-      handleFirestoreError(err, OperationType.UPDATE, "settings/global");
+      logFirestoreError(err, OperationType.UPDATE, "settings/global");
+      await alerts.error({ text: "No se pudo guardar la configuración. Inténtalo de nuevo." });
     }
   };
 
@@ -630,7 +631,8 @@ export default function AdminPanel({ rooms, onRefreshRooms, publicContent, onPub
       void fetchRoomIntegrations();
     } catch (err: any) {
       console.error("Save room failed:", err);
-      handleFirestoreError(err, OperationType.CREATE, `rooms/${roomIdInput}`);
+      logFirestoreError(err, OperationType.CREATE, `rooms/${roomIdInput}`);
+      await alerts.error({ text: "No se pudo completar el guardado del apartamento. Tus cambios siguen en el formulario; inténtalo de nuevo." });
     }
   };
 
@@ -661,7 +663,8 @@ export default function AdminPanel({ rooms, onRefreshRooms, publicContent, onPub
       void fetchRoomIntegrations();
     } catch (err: any) {
       console.error("Delete failed:", err);
-      handleFirestoreError(err, OperationType.DELETE, `rooms/${roomId}`);
+      logFirestoreError(err, OperationType.DELETE, `rooms/${roomId}`);
+      await alerts.error({ text: "No se pudo completar la eliminación del apartamento. Actualiza la página para comprobar su estado." });
     }
   };
 

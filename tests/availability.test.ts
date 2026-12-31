@@ -8,6 +8,7 @@ import {
   getBookingsForDate,
   getCalendarDays,
   getTodayDateString,
+  isCheckoutDateAvailable,
   isPastAvailabilityDate,
   prepareBookingDateReservation,
   selectDateForRange,
@@ -177,4 +178,13 @@ test("range selection starts as one day and only grows toward the selected outer
     selectDateForRange("2026-08-12", "2026-08-17", "2026-08-21"),
     { startDate: "2026-08-21", endDate: "2026-08-21" },
   );
+});
+
+test("isCheckoutDateAvailable allows leaving on the day another stay begins", () => {
+  const blocked = ["2027-01-11", "2027-01-12"];
+  assert.equal(isCheckoutDateAvailable(blocked, "2027-01-10", "2027-01-11"), true);
+  assert.equal(isCheckoutDateAvailable(blocked, "2027-01-08", "2027-01-11"), true);
+  assert.equal(isCheckoutDateAvailable(blocked, "2027-01-10", "2027-01-12"), false);
+  assert.equal(isCheckoutDateAvailable(blocked, "2027-01-10", "2027-01-10"), false);
+  assert.equal(isCheckoutDateAvailable(blocked, "2027-01-10", "2027-01-09"), false);
 });

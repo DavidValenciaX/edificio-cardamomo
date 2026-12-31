@@ -80,6 +80,19 @@ export function prepareBookingDateReservation(
   return { datesToBlock, nextBlockedDates, conflictDate };
 }
 
+/**
+ * The checkout night is not occupied, so a blocked date is still a valid
+ * checkout when every night from check-in up to the day before is free.
+ */
+export function isCheckoutDateAvailable(
+  existingBlockedDates: string[],
+  checkIn: string,
+  checkOut: string,
+): boolean {
+  const { datesToBlock, conflictDate } = prepareBookingDateReservation(existingBlockedDates, checkIn, checkOut);
+  return datesToBlock.length > 0 && conflictDate === null;
+}
+
 export function getCalendarDays(month: number, year: number): CalendarDay[] {
   const days: CalendarDay[] = [];
   const firstDay = new Date(year, month, 1).getDay();

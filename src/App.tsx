@@ -149,8 +149,9 @@ export default function App() {
   }, []);
 
   // Fetch Rooms (with auto-bootstrap if Firestore collection is blank)
+  // loadingRooms only covers the first load: showing the spinner on a refresh
+  // would unmount the active view and discard its state (confirmations, errors).
   const fetchRoomsAndSettings = async () => {
-    setLoadingRooms(true);
     try {
       const roomsColRef = collection(db, "rooms");
       const snap = await getDocs(roomsColRef);
@@ -167,7 +168,6 @@ export default function App() {
       setRooms(list);
     } catch (err) {
       console.error("[firestore] Failed to fetch rooms.", err);
-      setRooms([]);
     }
 
     try {
