@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { signInAnonymously } from "firebase/auth";
 import {
   collection,
@@ -10,13 +10,14 @@ import {
   where,
   serverTimestamp,
   Timestamp,
-  runTransaction,
 } from "firebase/firestore";
-import { auth, db, logFirestoreError, OperationType } from "../lib/firebase";
+import { auth, db } from "../lib/firebase";
 import { alerts } from "../lib/alerts";
 import { getApiUrl } from "../lib/api";
 import { datesForRange } from "../lib/ical";
-import { isCheckoutDateAvailable, prepareBookingDateReservation } from "../lib/availability";
+import { isCheckoutDateAvailable } from "../lib/availability";
+import { BookingRejectedError } from "../lib/bookings";
+import type { BookingRequest } from "../lib/bookings";
 import { getNightlyPriceForGuests, getOccupancyPriceOptions, getRoomStartingPrice } from "../lib/pricing";
 import { Room, Booking, UserProfile, GuestContact } from "../types";
 import RoomImageGallery from "./RoomImageGallery";
@@ -36,19 +37,22 @@ function formatDateOnly(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** Booking rejection whose message is safe to show to the guest. */
-class BookingRejectedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "BookingRejectedError";
+async function requestBooking(request: BookingRequest): Promise<Booking> {
+  const idToken = await auth.currentUser?.getIdToken();
+  const response = await fetch(getApiUrl("/api/bookings"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
+    body: JSON.stringify(request),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (response.ok && data.booking) return data.booking;
+  if (data.code && data.error) {
+    throw new BookingRejectedError(data.code, response.status, data.error);
   }
-}
-
-class BookingConflictError extends BookingRejectedError {
-  constructor() {
-    super("Las fechas seleccionadas ya no están disponibles. Elige otras fechas en el calendario.");
-    this.name = "BookingConflictError";
-  }
+  throw new Error(`Unexpected booking response (HTTP ${response.status}).`);
 }
 
 export default function GuestDashboard({
@@ -76,6 +80,9 @@ export default function GuestDashboard({
   const [bookingError, setBookingError] = useState("");
   const [bookingLoading, setBookingLoading] = useState(false);
   const [successBooking, setSuccessBooking] = useState<Booking | null>(null);
+  // Reused when the same selection is retried, so a lost response cannot
+  // turn into a second booking.
+  const bookingAttempt = useRef({ id: "", selection: "" });
   const [guestContact, setGuestContact] = useState<GuestContact>({
     fullName: userProfile?.displayName || "",
     phone: userProfile?.phone || "",
@@ -311,78 +318,36 @@ export default function GuestDashboard({
       return;
     }
 
-    const bookingId = "res-" + Math.random().toString(36).substring(2, 10).toUpperCase();
+    const selection = [activeRoom.id, checkIn, checkOut, guestCount].join("|");
+    if (bookingAttempt.current.selection !== selection) {
+      const id = "res-" + crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase();
+      bookingAttempt.current = { id, selection };
+    }
 
     try {
       const bookingProfile = await ensureBookingUserProfile(contact);
-      const newBooking: Booking = {
-        id: bookingId,
+      // The backend validates availability, calculates the price and commits
+      // the booking together with the room projection.
+      const newBooking = await requestBooking({
+        bookingId: bookingAttempt.current.id,
         roomId: activeRoom.id,
-        userId: bookingProfile.uid,
-        userEmail: bookingProfile.email,
-        userDisplayName: contact.fullName,
-        userStatus: bookingProfile.isTemporary ? "temporary" : "registered",
-        guestContact: contact,
-        guestCount,
         checkIn,
         checkOut,
-        status: "confirmed",
-        nightlyPriceApplied: nightlyPriceEstimation,
-        totalPrice: totalPriceEstimation,
-        createdAt: serverTimestamp() as any
-      };
-
-      const bookingDocRef = doc(db, "bookings", bookingId);
-      const roomDocRef = doc(db, "rooms", activeRoom.id);
-
-      // Keep the booking and the room projection in the same transaction. The
-      // room is read again here so two clients cannot reserve the same dates
-      // based on the same stale activeRoom state.
-      await runTransaction(db, async (transaction) => {
-        const roomSnapshot = await transaction.get(roomDocRef);
-        if (!roomSnapshot.exists()) {
-          throw new BookingRejectedError("El apartamento seleccionado ya no está disponible.");
-        }
-
-        const roomData = roomSnapshot.data();
-        const currentCapacity = typeof roomData.capacity === "number"
-          ? roomData.capacity
-          : activeRoom.capacity;
-        if (guestCount > currentCapacity) {
-          throw new BookingRejectedError(`Este apartamento admite máximo ${currentCapacity} huéspedes.`);
-        }
-
-        const currentBlockedDates = Array.isArray(roomData.blockedDates)
-          ? roomData.blockedDates.filter((date): date is string => typeof date === "string")
-          : [];
-        const reservationDates = prepareBookingDateReservation(currentBlockedDates, checkIn, checkOut);
-        if (reservationDates.conflictDate) {
-          throw new BookingConflictError();
-        }
-
-        // serverTimestamp() resolves server-side and matches the Firestore
-        // rule `data.createdAt == request.time`.
-        transaction.set(bookingDocRef, newBooking);
-        transaction.update(roomDocRef, {
-          blockedDates: reservationDates.nextBlockedDates,
-        });
+        guestCount,
+        guestContact: contact,
+        expectedTotalPrice: totalPriceEstimation,
       });
+      bookingAttempt.current = { id: "", selection: "" };
 
-      // Trigger Server Side Notification Dispatch only after both writes have
-      // committed successfully.
-      // serverTimestamp() is a sentinel that doesn't serialize to JSON, so send
-      // a plain ISO string for the notification body (used only for logging).
+      // Trigger Server Side Notification Dispatch only after the booking has
+      // been committed.
       try {
         console.log("Triggering server side alerts...");
-        const bookingPayload = {
-          ...newBooking,
-          createdAt: new Date().toISOString()
-        };
         const response = await fetch(getApiUrl("/api/notify-booking"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            booking: bookingPayload,
+            booking: newBooking,
             roomDetails: activeRoom,
             userDetails: {
               ...bookingProfile,
@@ -407,16 +372,16 @@ export default function GuestDashboard({
       setCheckOut(null);
     } catch (error: any) {
       console.error("Booking write failed:", error);
-      if (error instanceof BookingRejectedError) {
+      if (error instanceof BookingRejectedError && error.code !== "INTERNAL") {
         setBookingError(error.message);
-        if (error instanceof BookingConflictError) {
+        bookingAttempt.current = { id: "", selection: "" };
+        if (error.code === "DATES_UNAVAILABLE") {
           setCheckIn(null);
           setCheckOut(null);
         }
         onRefreshRooms();
         return;
       }
-      logFirestoreError(error, OperationType.CREATE, `bookings/${bookingId}`);
       setBookingError("No pudimos completar la reserva. Revisa tu conexión e inténtalo de nuevo.");
     } finally {
       setBookingLoading(false);
