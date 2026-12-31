@@ -20,6 +20,15 @@ import {
   syncRoomAvailability,
 } from "./src/lib/ical.ts";
 import type { ICalBookingRange, ICalSourceDiagnostic, ICalSyncSummary } from "./src/lib/ical.ts";
+import {
+  BookingRejectedError,
+  getOccupiedDates,
+  parseBookingRequest,
+  planBooking,
+} from "./src/lib/bookings.ts";
+import type { BookingRequest } from "./src/lib/bookings.ts";
+import { normalizeRoom } from "./src/data.ts";
+import type { Booking } from "./src/types.ts";
 
 function readRequiredServerEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -288,6 +297,13 @@ function normalizeStoredDateList(value: unknown): string[] {
     : [];
 }
 
+function toBookingRange(booking: FirebaseFirestore.DocumentData): ICalBookingRange {
+  return {
+    checkIn: typeof booking.checkIn === "string" ? booking.checkIn : "",
+    checkOut: typeof booking.checkOut === "string" ? booking.checkOut : "",
+  };
+}
+
 /**
  * Rebuilds and writes the room projection from a fresh Firestore snapshot.
  * External feeds are fetched before this function is called, but all local
@@ -320,13 +336,7 @@ async function updateRoomAvailabilityProjection(
     const nextExternalBlockedDates = filterDateListFrom(
       externalBlockedDates === undefined ? currentExternalBlockedDates : externalBlockedDates,
     );
-    const confirmedBookings: ICalBookingRange[] = confirmedBookingsSnap.docs.map((bookingDoc) => {
-      const booking = bookingDoc.data();
-      return {
-        checkIn: typeof booking.checkIn === "string" ? booking.checkIn : "",
-        checkOut: typeof booking.checkOut === "string" ? booking.checkOut : "",
-      };
-    });
+    const confirmedBookings: ICalBookingRange[] = confirmedBookingsSnap.docs.map((bookingDoc) => toBookingRange(bookingDoc.data()));
     const projection = buildBlockedDateProjection({
       manualBlockedDates,
       externalBlockedDates: nextExternalBlockedDates,
@@ -444,6 +454,105 @@ app.post("/api/consolidate-temporary-user", async (req, res) => {
   } catch (error: any) {
     console.error("Temporary user consolidation failed:", error);
     return res.status(500).json({ error: error.message || "Unable to consolidate temporary user." });
+  }
+});
+
+// -------------------------------------------------------------
+// 0b. ENDPOINT: Create a booking atomically
+// -------------------------------------------------------------
+interface BookingOwner {
+  uid: string;
+  email: string;
+  isAnonymous: boolean;
+}
+
+/**
+ * Price, availability and ownership come from server-side data only. The
+ * booking and the room projection are committed in the same transaction.
+ */
+async function createBooking(request: BookingRequest, owner: BookingOwner): Promise<{ booking: Booking; created: boolean }> {
+  const bookingRef = db.collection("bookings").doc(request.bookingId);
+  const roomRef = db.collection("rooms").doc(request.roomId);
+  const confirmedBookingsQuery = db
+    .collection("bookings")
+    .where("roomId", "==", request.roomId)
+    .where("status", "==", "confirmed");
+
+  return db.runTransaction(async (transaction) => {
+    const [bookingSnap, roomSnap, confirmedBookingsSnap] = await Promise.all([
+      transaction.get(bookingRef),
+      transaction.get(roomRef),
+      transaction.get(confirmedBookingsQuery),
+    ]);
+
+    if (bookingSnap.exists) {
+      const existing = bookingSnap.data() as Booking;
+      const isRetry = existing.userId === owner.uid
+        && existing.status === "confirmed"
+        && existing.roomId === request.roomId
+        && existing.checkIn === request.checkIn
+        && existing.checkOut === request.checkOut
+        && existing.guestCount === request.guestCount;
+      if (isRetry) return { booking: existing, created: false };
+      throw new BookingRejectedError(
+        "BOOKING_ID_CONFLICT", 409, "No pudimos registrar la reserva. Inténtalo de nuevo.",
+      );
+    }
+    if (!roomSnap.exists) {
+      throw new BookingRejectedError("ROOM_NOT_FOUND", 404, "El apartamento seleccionado ya no está disponible.");
+    }
+
+    const roomData = roomSnap.data() || {};
+    const occupiedDates = getOccupiedDates(
+      normalizeStoredDateList(roomData.blockedDates),
+      confirmedBookingsSnap.docs.map((bookingDoc) => toBookingRange(bookingDoc.data())),
+    );
+    const plan = planBooking(normalizeRoom(roomData, request.roomId), occupiedDates, request);
+
+    const booking: Omit<Booking, "createdAt"> = {
+      id: request.bookingId,
+      roomId: request.roomId,
+      userId: owner.uid,
+      userEmail: owner.email,
+      userDisplayName: request.guestContact.fullName,
+      userStatus: owner.isAnonymous ? "temporary" : "registered",
+      guestContact: request.guestContact,
+      guestCount: request.guestCount,
+      checkIn: request.checkIn,
+      checkOut: request.checkOut,
+      status: "confirmed",
+      nightlyPriceApplied: plan.nightlyPriceApplied,
+      totalPrice: plan.totalPrice,
+    };
+    transaction.create(bookingRef, { ...booking, createdAt: FieldValue.serverTimestamp() });
+    transaction.update(roomRef, { blockedDates: plan.nextBlockedDates });
+
+    return { booking: { ...booking, createdAt: new Date().toISOString() }, created: true };
+  });
+}
+
+app.post("/api/bookings", async (req, res) => {
+  try {
+    const bearerToken = extractBearerToken(req);
+    const decodedToken = bearerToken
+      ? await getAuth().verifyIdToken(bearerToken).catch(() => null)
+      : null;
+    if (!decodedToken) {
+      throw new BookingRejectedError("UNAUTHENTICATED", 401, "Tu sesión no es válida. Recarga la página e inténtalo de nuevo.");
+    }
+
+    const { booking, created } = await createBooking(parseBookingRequest(req.body), {
+      uid: decodedToken.uid,
+      email: decodedToken.email || "",
+      isAnonymous: decodedToken.firebase?.sign_in_provider === "anonymous",
+    });
+    return res.status(created ? 201 : 200).json({ booking });
+  } catch (error) {
+    if (error instanceof BookingRejectedError) {
+      return res.status(error.httpStatus).json({ code: error.code, error: error.message });
+    }
+    console.error("Booking creation failed:", serializeErrorForLog(error));
+    return res.status(500).json({ code: "INTERNAL", error: "No pudimos completar la reserva. Inténtalo de nuevo." });
   }
 });
 

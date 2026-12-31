@@ -120,6 +120,7 @@ El despliegue se automatiza con tres workflows de GitHub Actions, ejecutables ma
 
 - `POST /api/consolidate-temporary-user`: consolida un huésped anónimo al registrarse y migra sus reservas.
 - `GET /api/rooms/:roomId/ical.ics`: publica el calendario completo de fechas bloqueadas; `/api/rooms/:roomId/ical` es alias legacy.
+- `POST /api/bookings`: valida y crea una reserva en una transacción; requiere token Firebase.
 - `POST /api/rooms/:roomId/rebuild-availability`: reconstruye disponibilidad después de cancelar una reserva propia.
 - `POST /api/sync-ical`: sincroniza Airbnb/Booking y devuelve diagnósticos de la ejecución.
 - `POST /api/notify-booking`: registra logs de email, WhatsApp y SMS simulados según `settings/global`; no envía mensajes mediante proveedores externos.
